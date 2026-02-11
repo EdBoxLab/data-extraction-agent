@@ -5,7 +5,6 @@ from typing import Annotated, Any, Literal
 
 from llama_cloud import AsyncLlamaCloud
 from llama_cloud.types.beta.extracted_data import ExtractedData, InvalidExtractionData
-from llama_cloud.types.file_query_params import Filter
 from pydantic import BaseModel
 from workflows import Context, Workflow, step
 from workflows.events import Event, StartEvent, StopEvent
@@ -27,10 +26,6 @@ class Status(Event):
     message: str
 
 
-class ExtractJobStartedEvent(Event):
-    pass
-
-
 class ExtractedEvent(Event):
     data: ExtractedData
 
@@ -43,16 +38,13 @@ class ExtractedInvalidEvent(Event):
 
 class ExtractionState(BaseModel):
     file_id: str | None = None
-    filename: str | None = None
-    file_hash: str | None = None
-    extract_job_id: str | None = None
 
 
 class ProcessFileWorkflow(Workflow):
     """Extract Knowledge Graph from educational documents for RAG and 3D visualization."""
 
     @step()
-    async def start_extraction(
+    async def extract_and_save(
         self,
         event: FileEvent,
         ctx: Context[ExtractionState],
@@ -68,34 +60,15 @@ class ProcessFileWorkflow(Workflow):
                 description="Knowledge Graph extraction settings for educational content",
             ),
         ],
-    ) -> ExtractJobStartedEvent:
-        """Start Knowledge Graph extraction from educational document."""
+    ) -> StopEvent:
+        """Extract Knowledge Graph and save for review in a single optimized step."""
         file_id = event.file_id
-        logger.info(f"Running file {file_id}")
-
-        # Get file metadata
-        try:
-            files = await llama_cloud_client.files.query(
-                filter=Filter(file_ids=[file_id])
-            )
-            file_metadata = files.items[0]
-            filename = file_metadata.name
-        except Exception as e:
-            logger.error(f"Error fetching file metadata {file_id}: {e}", exc_info=True)
-            ctx.write_event_to_stream(
-                Status(
-                    level="error",
-                    message=f"Error fetching file metadata {file_id}: {e}",
-                )
-            )
-            raise e
-
-        # Start extraction job
-        logger.info(f"Extracting data from file {filename}")
+        logger.info(f"Processing file {file_id}")
         ctx.write_event_to_stream(
-            Status(level="info", message=f"Extracting data from file {filename}")
+            Status(level="info", message=f"Starting extraction for file {file_id}")
         )
 
+        # Start extraction job
         extract_job = await llama_cloud_client.extraction.run(
             config=extract_config.settings.model_dump(),
             data_schema=extract_config.json_schema,
@@ -103,125 +76,72 @@ class ProcessFileWorkflow(Workflow):
             project_id=project_id,
         )
 
-        # Use file_hash from the event (computed by UI from file content)
-        # or fall back to external_file_id from file metadata for deduplication
-        file_hash = event.file_hash or file_metadata.external_file_id
+        # Wait for extraction to complete
+        await llama_cloud_client.extraction.jobs.wait_for_completion(extract_job.id)
 
-        # Save state (mutation at end of step)
-        async with ctx.store.edit_state() as state:
-            state.file_id = file_id
-            state.filename = filename
-            state.file_hash = file_hash
-            state.extract_job_id = extract_job.id
-
-        return ExtractJobStartedEvent()
-
-    @step()
-    async def complete_extraction(
-        self,
-        event: ExtractJobStartedEvent,
-        ctx: Context[ExtractionState],
-        llama_cloud_client: Annotated[
-            AsyncLlamaCloud, Resource(get_llama_cloud_client)
-        ],
-        extract_config: Annotated[
-            ExtractConfig,
-            ResourceConfig(
-                config_file="configs/config.json",
-                path_selector="extract",
-                label="Extraction Settings",
-                description="Knowledge Graph extraction settings for educational content",
-            ),
-        ],
-    ) -> StopEvent:
-        """Complete Knowledge Graph extraction, validate concept nodes, and save for review."""
-        state = await ctx.store.get_state()
-        if state.extract_job_id is None:
-            raise ValueError("Job ID cannot be null when waiting for its completion")
-
-        # Wait for extraction job to complete
-        await llama_cloud_client.extraction.jobs.wait_for_completion(
-            state.extract_job_id
-        )
-
-        # Get extraction result
-        extracted_result = await llama_cloud_client.extraction.jobs.get_result(
-            state.extract_job_id
+        # Get result and run details in parallel
+        extracted_result, = await asyncio.gather(
+            llama_cloud_client.extraction.jobs.get_result(extract_job.id),
         )
         extract_run = await llama_cloud_client.extraction.runs.get(
             run_id=extracted_result.run_id
         )
 
+        # Get file info from extraction result
+        filename = extract_run.file.name if extract_run.file else f"file-{file_id}"
+        file_hash = event.file_hash or (extract_run.file.external_file_id if extract_run.file else None)
+
         # Validate and parse extraction result
         extracted_event: ExtractedEvent | ExtractedInvalidEvent
+        logger.info(f"Extracted data: {json.dumps(extracted_result.model_dump(), indent=2)}")
+        schema_class = get_extraction_schema(extract_config.json_schema)
+
         try:
-            logger.info(
-                f"Extracted data: {json.dumps(extracted_result.model_dump(), indent=2)}"
-            )
-            # Create dynamic Pydantic model from JSON schema
-            schema_class = get_extraction_schema(extract_config.json_schema)
-            # Use from_extraction_result for proper metadata extraction
             data = ExtractedData.from_extraction_result(
                 result=extract_run,
                 schema=schema_class,
-                file_name=state.filename,
-                file_id=state.file_id,
-                file_hash=state.file_hash,
+                file_name=filename,
+                file_id=file_id,
+                file_hash=file_hash,
             )
             extracted_event = ExtractedEvent(data=data)
         except InvalidExtractionData as e:
             logger.error(f"Error validating extracted data: {e}", exc_info=True)
             extracted_event = ExtractedInvalidEvent(data=e.invalid_item)
-        except Exception as e:
-            logger.error(
-                f"Error extracting data from file {state.filename}: {e}",
-                exc_info=True,
-            )
-            ctx.write_event_to_stream(
-                Status(
-                    level="error",
-                    message=f"Error extracting data from file {state.filename}: {e}",
-                )
-            )
-            raise e
 
-        # Stream the extracted event to client
+        # Stream result to client
         ctx.write_event_to_stream(extracted_event)
 
-        # Save extracted data for review
+        # Prepare data for storage
         extracted_data = extracted_event.data
         data_dict = extracted_data.model_dump()
-        # Remove past data when reprocessing the same file
+        deployment = agent_name or "_public"
+
+        # Delete old records and save new data
         if extracted_data.file_hash is not None:
             delete_result = await llama_cloud_client.beta.agent_data.delete_by_query(
-                deployment_name=agent_name or "_public",
+                deployment_name=deployment,
                 collection=EXTRACTED_DATA_COLLECTION,
-                filter={
-                    "file_hash": {
-                        "eq": extracted_data.file_hash,
-                    },
-                },
+                filter={"file_hash": {"eq": extracted_data.file_hash}},
             )
             if delete_result.deleted_count > 0:
                 logger.info(
                     f"Removed {delete_result.deleted_count} existing record(s) "
-                    f"for file {extracted_data.file_name}"
+                    f"for file {filename}"
                 )
-        # finally, save the new data
+
+        # Save new data
         item = await llama_cloud_client.beta.agent_data.agent_data(
             data=data_dict,
-            deployment_name=agent_name or "_public",
+            deployment_name=deployment,
             collection=EXTRACTED_DATA_COLLECTION,
         )
-        logger.info(
-            f"Recorded extracted data for file {extracted_data.file_name or ''}"
-        )
+
+        logger.info(f"Recorded extracted data for file {filename}")
         ctx.write_event_to_stream(
-            Status(
-                level="info",
-                message=f"Recorded extracted data for file {extracted_data.file_name or ''}",
-            )
+            Status(level="info", message=f"Completed extraction for {filename}")
         )
+
         return StopEvent(result=item.id)
 
 
