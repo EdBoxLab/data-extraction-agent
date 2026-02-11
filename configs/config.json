@@ -3,27 +3,136 @@
     "json_schema": {
       "type": "object",
       "properties": {
-        "document_type": {
-          "type": "string",
-          "description": "An overarching category for the type of document (e.g. invoice, purchase order, etc.)"
+        "metadata": {
+          "type": "object",
+          "description": "Document-level metadata about the educational source",
+          "properties": {
+            "source": {
+              "type": ["string", "null"],
+              "description": "Title or identifier of the source document (textbook, paper, guide)"
+            },
+            "domain": {
+              "type": ["string", "null"],
+              "description": "Academic domain or subject area (e.g., Physics, Biology, Computer Science)"
+            },
+            "complexity_index": {
+              "type": ["number", "null"],
+              "description": "Difficulty level from 0 (introductory) to 1 (advanced/expert)"
+            }
+          },
+          "required": ["source", "domain", "complexity_index"]
         },
-        "summary": {
-          "type": "string",
-          "description": "A 2-3 sentence summary describing the content of the document"
-        },
-        "key_points": {
+        "nodes": {
           "type": "array",
-          "items": { "type": "string" },
-          "description": "A list of key points or insights from the document"
+          "description": "Array of discrete knowledge concepts extracted from the document",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Unique UUID identifier for this concept node"
+              },
+              "concept": {
+                "type": "string",
+                "description": "Scientific or technical name of the concept"
+              },
+              "definition": {
+                "type": "string",
+                "description": "One-sentence semantic essence stripped of filler, defining the concept precisely"
+              },
+              "vector_grounding": {
+                "type": "array",
+                "description": "Key technical terms for embedding matching and RAG retrieval",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "dependencies": {
+                "type": "array",
+                "description": "List of concept IDs that must be understood before this one (prerequisites)",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "hierarchy": {
+                "type": "object",
+                "description": "Curriculum hierarchy relationships",
+                "properties": {
+                  "parent_id": {
+                    "type": ["string", "null"],
+                    "description": "ID of the parent concept in curriculum hierarchy, null if ROOT"
+                  },
+                  "is_root": {
+                    "type": "boolean",
+                    "description": "True if this is a foundational law or root concept"
+                  }
+                },
+                "required": ["parent_id", "is_root"]
+              },
+              "pulse_assets": {
+                "type": "object",
+                "description": "Metadata for 3D visualization and spatial simulation",
+                "properties": {
+                  "visual_description": {
+                    "type": ["string", "null"],
+                    "description": "How this concept would appear in a 3D glass environment (e.g., 'A rotating Bohr model with pulsing electrons')"
+                  },
+                  "interactables": {
+                    "type": "array",
+                    "description": "Variables the user can manipulate in the simulation (e.g., 'Atomic weight', 'Temperature')",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "success_metrics": {
+                    "type": ["string", "null"],
+                    "description": "What constitutes 'Verified Execution' for this concept"
+                  }
+                },
+                "required": ["visual_description", "interactables", "success_metrics"]
+              },
+              "assessment": {
+                "type": "object",
+                "description": "Generated assessment items for the concept",
+                "properties": {
+                  "quiz": {
+                    "type": "object",
+                    "description": "Intuition quiz focusing on conceptual understanding",
+                    "properties": {
+                      "question": {
+                        "type": "string",
+                        "description": "Quiz question testing conceptual grasp"
+                      },
+                      "answer": {
+                        "type": "string",
+                        "description": "Expected correct answer"
+                      }
+                    },
+                    "required": ["question", "answer"]
+                  },
+                  "execution_task": {
+                    "type": ["string", "null"],
+                    "description": "Hands-on challenge for applying the knowledge in a sandbox environment"
+                  }
+                },
+                "required": ["quiz", "execution_task"]
+              },
+              "lifetech_longevity": {
+                "type": ["string", "null"],
+                "description": "How this concept applies in a professional career beyond exams"
+              }
+            },
+            "required": ["id", "concept", "definition", "vector_grounding", "dependencies", "hierarchy", "pulse_assets", "assessment", "lifetech_longevity"]
+          }
         }
       },
-      "required": ["document_type", "summary", "key_points"]
+      "required": ["metadata", "nodes"]
     },
     "settings": {
       "extraction_mode": "PREMIUM",
-      "system_prompt": null,
+      "system_prompt": "Act as an expert Educational Ontologist. Extract every discrete knowledge concept from this educational document. For each concept: 1) Strip all conversational filler and redundant content to distill the semantic essence. 2) Identify prerequisite dependencies between concepts. 3) Mark foundational laws as ROOT nodes. 4) Generate one intuition quiz and one execution challenge per concept. 5) Describe how each concept would visualize in an interactive 3D environment. 6) Explain the real-world professional application beyond exams.",
       "citation_bbox": true,
-      "use_reasoning": false,
+      "use_reasoning": true,
       "cite_sources": true,
       "confidence_scores": true
     }

@@ -17,7 +17,7 @@ class MetadataResponse(StopEvent):
 
 
 class MetadataWorkflow(Workflow):
-    """Provide extraction schema and configuration to the workflow editor."""
+    """Provide Knowledge Graph schema for educational document extraction."""
 
     @step
     async def get_metadata(
@@ -28,12 +28,12 @@ class MetadataWorkflow(Workflow):
             ResourceConfig(
                 config_file="configs/config.json",
                 path_selector="extract.json_schema",
-                label="Extraction Schema",
-                description="JSON Schema defining the fields to extract from documents",
+                label="Knowledge Graph Schema",
+                description="JSON Schema defining concept nodes, dependencies, and assessments",
             ),
         ],
     ) -> MetadataResponse:
-        """Return the data schema and storage settings for the review interface."""
+        """Return the Knowledge Graph schema and storage settings for the review interface."""
         schema_dict = extraction_schema.to_dict()
         json_schema = jsonref.replace_refs(schema_dict, proxies=False)
         return MetadataResponse(
